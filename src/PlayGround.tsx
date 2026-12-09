@@ -1,125 +1,149 @@
-import { useTemplate } from "./TemplateContext";
-import { useTextOverlay } from "./TextOverlayContext";
-import { useRef, useState, useEffect } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { editorImage, toSafeUrl } from "./lib/cloudinary";
+import { useInvite } from "./state/InviteContext";
+import { usePreview } from "./state/usePreview";
 
-const PlayGround = () => {
-  const { selectedTemplate } = useTemplate();
-  const {
-    text,
-    color,
-    font,
-    fontSize,
-    position,
-    imgSize,
-    setImgSize,
-    setImgOriginalSize,
-  } = useTextOverlay();
-  const imgRef = useRef<HTMLImageElement>(null);
-  const textRef = useRef<HTMLDivElement>(null);
-  const [textSize, setTextSize] = useState({ width: 0, height: 0 });
-
+/** Observe an element's content box. Callback ref so it works when the element mounts late. */
+function useElementSize<T extends HTMLElement>() {
+  const [el, setEl] = useState<T | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
-    const updateSize = () => {
-      if (imgRef.current && selectedTemplate && imgRef.current.complete) {
-        const containerWidth = window.innerWidth * 0.8;
-        const containerHeight = window.innerHeight * 0.8;
-        const aspectRatio =
-          imgRef.current.naturalWidth / imgRef.current.naturalHeight || 1;
-        let newWidth = Math.min(
-          containerWidth,
-          imgRef.current.naturalWidth || containerWidth
-        );
-        let newHeight = newWidth / aspectRatio;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) =>
+      setSize({ width: entry.contentRect.width, height: entry.contentRect.height }),
+    );
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return [setEl, size] as const;
+}
 
-        if (newHeight > containerHeight) {
-          newHeight = containerHeight;
-          newWidth = newHeight * aspectRatio;
-        }
+interface Drag {
+  pointerId: number;
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+}
 
-        setImgSize({
-          width: newWidth,
-          height: newHeight,
-        });
+export default function PlayGround() {
+  const { state, dispatch } = useInvite();
+  const { templateId, imageSize, layout, status } = state;
+  const preview = usePreview();
+  const [containerRef, container] = useElementSize<HTMLDivElement>();
+  const drag = useRef<Drag | null>(null);
 
-        setImgOriginalSize({
-          width: imgRef.current.naturalWidth || containerWidth,
-          height: imgRef.current.naturalHeight || containerHeight,
-        });
-      }
+  if (!templateId) {
+    return (
+      <main className="flex-1 flex items-center justify-center bg-gray-200">
+        <p className="text-gray-600">Select a template to start.</p>
+      </main>
+    );
+  }
+
+  const scale =
+    imageSize && container.width > 0
+      ? Math.min(container.width / imageSize.width, container.height / imageSize.height, 1)
+      : 0;
+  const r = preview?.resolved;
+  const locked = status === "generating";
+
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (locked) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, anchorX: layout.anchorX, anchorY: layout.anchorY };
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.pointerId !== e.pointerId || !imageSize || scale === 0) return;
+    dispatch({
+      type: "UPDATE_LAYOUT",
+      patch: {
+        anchorX: d.anchorX + (e.clientX - d.x) / (imageSize.width * scale),
+        anchorY: d.anchorY + (e.clientY - d.y) / (imageSize.height * scale),
+      },
+    });
+  };
+  const endDrag = () => {
+    drag.current = null;
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 0.05 : 0.01;
+    const moves: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
     };
-
-    if (selectedTemplate) {
-      const checkImageLoad = setInterval(() => {
-        if (imgRef.current && imgRef.current.complete) {
-          updateSize();
-          clearInterval(checkImageLoad);
-        }
-      }, 100);
-    }
-
-    window.addEventListener("resize", updateSize);
-    return () => {
-      window.removeEventListener("resize", updateSize);
-    };
-  }, [selectedTemplate]);
-
-  useEffect(() => {
-    if (textRef.current) {
-      setTextSize({
-        width: textRef.current.clientWidth,
-        height: textRef.current.clientHeight,
-      });
-    }
-  }, [text, font, fontSize, position, imgSize]);
-
-  const safeX = Math.max(
-    0,
-    Math.min(position.x, imgSize.width - textSize.width)
-  );
-  const safeY = Math.max(
-    0,
-    Math.min(position.y, imgSize.height - textSize.height)
-  );
+    const m = moves[e.key];
+    if (!m || locked) return;
+    e.preventDefault();
+    dispatch({ type: "UPDATE_LAYOUT", patch: { anchorX: layout.anchorX + m[0], anchorY: layout.anchorY + m[1] } });
+  };
 
   return (
-    <div className="flex flex-col items-center w-full h-screen bg-gray-200">
-      {selectedTemplate ? (
+    <main className="flex-1 min-w-0 flex flex-col bg-gray-200 p-6 gap-3">
+      <div ref={containerRef} className="flex-1 min-h-0 flex items-center justify-center">
         <div
-          className="relative"
-          style={{ width: imgSize.width, height: imgSize.height }}
+          className="relative shadow-xl"
+          style={scale ? { width: imageSize!.width * scale, height: imageSize!.height * scale } : undefined}
         >
           <img
-            ref={imgRef}
-            src={`https://res.cloudinary.com/invite-maker/image/upload/v1/${selectedTemplate}`}
-            alt="Selected Template"
-            className="w-full h-auto"
+            key={templateId}
+            src={toSafeUrl(editorImage(templateId))}
+            alt="Selected template"
+            className={scale ? "w-full h-full" : "max-w-full max-h-[80vh] opacity-0"}
+            onLoad={(e) =>
+              dispatch({
+                type: "TEMPLATE_LOADED",
+                templateId,
+                size: { width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight },
+              })
+            }
+            onError={() => dispatch({ type: "TEMPLATE_FAILED", templateId, message: "Could not load this template from Cloudinary." })}
           />
 
-          {text && (
+          {r && scale > 0 && preview.text && (
             <div
-              ref={textRef}
-              className="absolute"
+              role="slider"
+              aria-label="Text position — drag or use arrow keys to move"
+              aria-valuetext={`${Math.round(layout.anchorX * 100)}% across, ${Math.round(layout.anchorY * 100)}% down`}
+              tabIndex={0}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+              onKeyDown={onKeyDown}
+              className={`absolute select-none touch-none outline-dashed outline-1 ${
+                r.overflow ? "outline-red-500" : "outline-blue-400/60"
+              } ${locked ? "cursor-not-allowed" : "cursor-move"}`}
               style={{
-                top: `${safeY}px`,
-                left: `${safeX}px`,
-                color: color,
-                fontFamily: font,
-                fontSize: `${fontSize}px`,
-                fontWeight: "bold",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                maxWidth: `${imgSize.width}px`,
+                left: r.boxLeft * scale,
+                top: r.top * scale,
+                width: r.boxWidth * scale,
+                color: layout.color,
+                fontFamily: `"${layout.fontFamily}"`,
+                fontWeight: layout.fontWeight,
+                fontStyle: layout.fontStyle,
+                fontSize: r.fontSizePx * scale,
+                lineHeight: `${r.lineHeightPx * scale}px`,
+                textAlign: layout.align,
+                whiteSpace: "pre",
               }}
             >
-              {text}
+              {r.lines.join("\n")}
             </div>
           )}
         </div>
-      ) : (
-        <p className="text-gray-600">Select a template to preview it here.</p>
+      </div>
+      {status === "loadingTemplate" && <p className="text-center text-sm text-gray-600">Loading template…</p>}
+      {r && (
+        <p className="text-center text-xs text-gray-600">
+          {imageSize!.width}×{imageSize!.height}px · text {r.fontSizePx}px
+          {r.fontSizePx < Math.round(layout.fontSizeRatio * imageSize!.width) && " (shrunk to fit)"}
+          {r.overflow && <span className="text-red-600"> · text doesn't fit — widen the box or allow more lines</span>}
+        </p>
       )}
-    </div>
+    </main>
   );
-};
-
-export default PlayGround;
+}
