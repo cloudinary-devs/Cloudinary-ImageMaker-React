@@ -1,22 +1,16 @@
 import LeftSideBar from "./LeftSideBar";
 import PlayGround from "./PlayGround";
 import RightSideBar from "./RightSideBar";
-import { TemplateProvider } from "./TemplateContext";
-import { TextOverlayProvider } from "./TextOverlayContext";
+import { InviteProvider } from "./state/InviteProvider";
 
-
-function App() {
+export default function App() {
   return (
-    <div className="flex">
-      <TemplateProvider>
-        <TextOverlayProvider>
-          <LeftSideBar />
-          <PlayGround />
-          <RightSideBar />
-        </TextOverlayProvider>
-      </TemplateProvider>
-    </div>
+    <InviteProvider>
+      <div className="flex h-screen overflow-hidden">
+        <LeftSideBar />
+        <PlayGround />
+        <RightSideBar />
+      </div>
+    </InviteProvider>
   );
 }
-
-export default App;
